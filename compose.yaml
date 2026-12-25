@@ -1,30 +1,67 @@
+# services 下定义 Compose 要管理的服务，每个服务都有自己的镜像和容器设置。
 services:
+  # 前端入口的服务名。运行 docker compose logs nginx 时使用这个名字。
   nginx:
+    # 使用官方 Nginx 镜像的 stable-alpine 标签，基础系统是 Alpine Linux。
+    # 本地没有可用镜像时，Docker 会按拉取策略获取它。
     image: nginx:stable-alpine
+
+    # 指定 Docker 容器名，运行 docker ps 或 docker logs webrtc 时会看到它。
+    # 同一个 Docker 引擎中只能有一个容器使用这个名字。
     container_name: webrtc
+
+    # 配置容器的重启策略。容器退出或 Docker 服务重启后，Docker 可重新启动它；
+    # 如果之前手动停止了容器，Docker 服务重启后也会保留这个停止状态。
     restart: unless-stopped
 
+    # 发布入口端口。每项按「Ubuntu 虚拟机端口:容器端口」来写，默认使用 TCP。
     ports:
+      # 浏览器访问虚拟机的 80 端口时，请求交给 Nginx。站点配置会将它重定向到 HTTPS。
       - "80:80"
+      # 浏览器访问虚拟机的 443 端口时，请求交给 Nginx，页面、API 和 WSS 都从这里进入。
       - "443:443"
 
-    # 先启动后端容器，再启动 Nginx；启动顺序不等于接口已就绪。
+    # 声明启动依赖。Compose 先启动下面列出的服务，再启动 Nginx。
     depends_on:
+      # 依赖的是下方名为 server 的服务。这里使用简写，只要求容器已启动，
+      # 后端还在初始化时，提前到达的 API 请求可能暂时收到 502。
       - server
 
+    # 把 Ubuntu 项目里的文件或目录直接挂载进容器。每项依次是源路径、目标路径和挂载模式。
     volumes:
+      # 把 client 构建后生成的静态文件挂到 Nginx 的站点目录。
+      # ro 表示容器只能读取该目录，重新构建前端后 Nginx 会读取挂载目录中的新文件。
       - ./server/public:/usr/share/nginx/html:ro
+
+      # 用项目里的站点配置覆盖容器内的默认配置文件。它定义了 HTTPS、
+      # 静态文件目录，以及将 /api/ 和 /ws 转给后端的规则。
       - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+
+      # 把项目证书目录只读挂载到 Nginx 配置引用的位置。
+      # 本地开发时先运行 bash scripts/dev-cert.sh 生成证书和私钥，再启动服务。
       - ./.certs:/etc/nginx/certs:ro
 
+  # Node.js 后端的服务名。Compose 默认网络提供内部 DNS，Nginx 可以用 server:4004 访问它。
+  # 这个服务没有 ports 配置，4004 不会发布到 Ubuntu 虚拟机的对外端口。
   server:
+    # 指定后端镜像的名称和标签。执行 Compose 构建时，构建出的镜像会标记为这个名字。
     image: webrtc-server:local
+
+    # 配置这个服务如何从源码构建镜像。docker compose up --build 会在启动前执行构建。
     build:
+      # 以项目内的 ./server 为构建上下文，默认使用这里的 Dockerfile。
+      # Dockerfile 的 COPY 源路径从此目录计算，server/.dockerignore 会排除无须发送的文件。
       context: ./server
+
+    # 后端也交给 Docker 按 unless-stopped 策略管理，和 Nginx 使用相同的重启规则。
     restart: unless-stopped
 
-    # 两个服务在 Compose 默认网络内通信，无需向宿主机发布 4004。
+    # 把后端运行时需要的数据目录和证书目录从 Ubuntu 挂载进容器。
     volumes:
-      # JSON 数据可读写，重建容器后仍保留在宿主机。
+      # 省略挂载模式时默认可读写。Node 对用户、消息和设置 JSON 的写入
+      # 会落在 Ubuntu 上的 ./server/db 目录，删除或重建容器后这些文件仍然保留。
       - ./server/db:/app/server/db
+
+      # 把同一套证书和私钥只读挂载给 Node，用于后端 4004 端口上的 HTTPS。
+      # 容器内的目标路径 /app/.certs 对应后端代码读取证书的位置。
       - ./.certs:/app/.certs:ro
